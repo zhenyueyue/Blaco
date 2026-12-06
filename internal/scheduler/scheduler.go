@@ -21,7 +21,8 @@ type Event struct {
 	Payload any    `json:"payload"`
 }
 
-// Service coordinates single-process job execution, idle auto-destroy watchdog, and live SSE broadcasts.
+// Service coordinates task-driven Colab auto-provisioning, job execution,
+// automatic post-queue teardown, idle watchdog, and live SSE broadcasts.
 type Service struct {
 	store    *store.Store
 	getProv  func() provider.Provider
@@ -82,8 +83,9 @@ func (s *Service) Broadcast(eventType string, payload any) {
 	}
 }
 
-// EnqueueJob validates and patches a workflow, persists the job, and pushes it to the worker queue.
-func (s *Service) EnqueueJob(runtimeID, workflowID string, params map[string]any) (*store.Job, error) {
+// EnqueueJob validates and patches a workflow, persists the job, and queues it.
+// If no runtime is currently active, the worker will automatically provision one using specID.
+func (s *Service) EnqueueJob(runtimeID, specID, workflowID string, autoDestroy bool, params map[string]any) (*store.Job, error) {
 	wf, err := s.store.GetWorkflow(workflowID)
 	if err != nil {
 		return nil, fmt.Errorf("workflow not found: %w", err)
@@ -98,6 +100,8 @@ func (s *Service) EnqueueJob(runtimeID, workflowID string, params map[string]any
 		WorkflowID:   wf.ID,
 		WorkflowName: wf.Name,
 		RuntimeID:    runtimeID,
+		SpecID:       specID,
+		AutoDestroy:  autoDestroy,
 		Status:       "queued",
 		Progress:     0,
 		CurrentNode:  "Queued",
@@ -162,34 +166,6 @@ func (s *Service) executeJob(parentCtx context.Context, item queuedJob) {
 		return
 	}
 
-	prov := s.getProv()
-	rtID := item.Job.RuntimeID
-	if rtID == "" {
-		runtimes, err := prov.ListRuntimes(parentCtx)
-		if err == nil {
-			for _, rt := range runtimes {
-				if rt.ComfyReady && (rt.State == "ready" || rt.State == "busy") {
-					rtID = rt.ID
-					break
-				}
-			}
-		}
-	}
-	if rtID == "" {
-		item.Job.Status = "failed"
-		item.Job.ErrorMsg = "No ready Colab runtime found. Please boot a GPU instance first."
-		_ = s.store.UpsertJob(item.Job)
-		s.Broadcast("job_update", item.Job)
-		return
-	}
-
-	item.Job.RuntimeID = rtID
-	item.Job.Status = "running"
-	item.Job.Progress = 5
-	item.Job.CurrentNode = "Dispatching to ComfyUI"
-	_ = s.store.UpsertJob(item.Job)
-	s.Broadcast("job_update", item.Job)
-
 	jobCtx, cancel := context.WithCancel(parentCtx)
 	s.mu.Lock()
 	s.jobCancel[item.Job.ID] = cancel
@@ -200,6 +176,79 @@ func (s *Service) executeJob(parentCtx context.Context, item queuedJob) {
 		delete(s.jobCancel, item.Job.ID)
 		s.mu.Unlock()
 	}()
+
+	prov := s.getProv()
+	rtID := item.Job.RuntimeID
+
+	// 1. Try to reuse an existing ready runtime (preferring matching specID if provided).
+	if rtID == "" {
+		if runtimes, err := prov.ListRuntimes(jobCtx); err == nil {
+			for _, rt := range runtimes {
+				if rt.ComfyReady && (rt.State == "ready" || rt.State == "busy") {
+					if item.Job.SpecID == "" || rt.SpecID == item.Job.SpecID {
+						rtID = rt.ID
+						break
+					}
+				}
+			}
+			// Fallback to any ready GPU runtime if exact spec wasn't matched.
+			if rtID == "" {
+				for _, rt := range runtimes {
+					if rt.ComfyReady && (rt.State == "ready" || rt.State == "busy") && rt.Accelerator != "CPU" {
+						rtID = rt.ID
+						break
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Task-driven Auto-Boot: if no runtime is alive, provision one automatically now!
+	if rtID == "" {
+		item.Job.Status = "running"
+		item.Job.Progress = 3
+		item.Job.CurrentNode = "Auto-booting Colab GPU..."
+		_ = s.store.UpsertJob(item.Job)
+		s.Broadcast("job_update", item.Job)
+
+		bootCtx, bootCancel := context.WithTimeout(jobCtx, 5*time.Minute)
+		rt, err := prov.CreateRuntime(bootCtx, provider.CreateRuntimeRequest{
+			SpecID: item.Job.SpecID,
+		}, func(entry provider.BootLogEntry) {
+			s.Broadcast("runtime_log", map[string]any{"entry": entry})
+			item.Job.CurrentNode = entry.Message
+			if item.Job.Progress < 12 {
+				item.Job.Progress += 2
+			}
+			_ = s.store.UpsertJob(item.Job)
+			s.Broadcast("job_update", item.Job)
+		})
+		bootCancel()
+		if err != nil {
+			if latest, lerr := s.store.GetJob(item.Job.ID); lerr == nil && latest.Status == "canceled" {
+				return
+			}
+			item.Job.Status = "failed"
+			item.Job.ErrorMsg = "Auto-boot failed: " + err.Error()
+			_ = s.store.UpsertJob(item.Job)
+			s.Broadcast("job_update", item.Job)
+			return
+		}
+		rtID = rt.ID
+		if list, err := prov.ListRuntimes(context.Background()); err == nil {
+			s.Broadcast("runtimes_sync", list)
+		}
+	}
+
+	// 3. Dispatch workflow to ComfyUI on the live runtime.
+	item.Job.RuntimeID = rtID
+	item.Job.Status = "running"
+	if item.Job.Progress < 12 {
+		item.Job.Progress = 12
+	}
+	item.Job.CurrentNode = "Dispatching to ComfyUI"
+	_ = s.store.UpsertJob(item.Job)
+	s.Broadcast("job_update", item.Job)
 
 	outputs, err := prov.ExecutePrompt(jobCtx, rtID, item.Job.ID, item.GraphJSON, item.Params, func(u provider.PromptUpdate) {
 		item.Job.Progress = u.Progress
@@ -228,6 +277,22 @@ func (s *Service) executeJob(parentCtx context.Context, item queuedJob) {
 	_ = s.store.UpsertJob(item.Job)
 	s.Broadcast("job_update", item.Job)
 	s.Broadcast("drive_updated", map[string]string{"category": "output"})
+
+	// 4. Auto-Destroy after queue drains (zero idle CU burn!).
+	if item.Job.AutoDestroy && len(s.jobQueue) == 0 {
+		log.Printf("[scheduler] job %s completed and queue is empty; auto-destroying runtime %s to save CU", item.Job.ID, rtID)
+		if err := prov.DeleteRuntime(context.Background(), rtID); err != nil {
+			log.Printf("[scheduler] auto-destroy runtime %s error: %v", rtID, err)
+		} else {
+			s.Broadcast("runtime_destroyed", map[string]string{
+				"id":     rtID,
+				"reason": "job_completed",
+			})
+			if list, err := prov.ListRuntimes(context.Background()); err == nil {
+				s.Broadcast("runtimes_sync", list)
+			}
+		}
+	}
 }
 
 func (s *Service) runWatchdog(ctx context.Context) {

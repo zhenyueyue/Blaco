@@ -38,7 +38,7 @@ export function App() {
   );
   const [tab, setTab] = useState<Tab>(() => {
     const q = new URLSearchParams(window.location.search).get('tab');
-    return q === 'studio' || q === 'drive' || q === 'settings' ? q : 'compute';
+    return q === 'compute' || q === 'drive' || q === 'settings' ? q : 'studio';
   });
 
   const [auth, setAuth] = useState<AuthStatus | null>(null);
@@ -182,8 +182,8 @@ export function App() {
   }
 
   const navItems: { id: Tab; label: string; icon: typeof Cpu; badge?: number }[] = [
-    { id: 'compute', label: t(lang, 'navCompute'), icon: Cpu, badge: runtimes.length || undefined },
     { id: 'studio', label: t(lang, 'navStudio'), icon: Sparkles },
+    { id: 'compute', label: t(lang, 'navCompute'), icon: Cpu, badge: runtimes.length || undefined },
     { id: 'drive', label: t(lang, 'navDrive'), icon: HardDrive },
     { id: 'settings', label: t(lang, 'navSettings'), icon: SettingsIcon },
   ];
@@ -297,12 +297,14 @@ export function App() {
               logs={logs}
               onRefresh={refreshAll}
               onAppendLog={(entry) => setLogs((prev) => [...prev.slice(-120), entry])}
+              onJumpToStudio={() => setTab('studio')}
             />
           )}
 
           {tab === 'studio' && (
             <StudioView
               lang={lang}
+              specs={specs}
               runtimes={runtimes}
               workflows={workflows}
               jobs={jobs}

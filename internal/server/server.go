@@ -566,15 +566,21 @@ func (s *Server) handleListJobs(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		RuntimeID  string         `json:"runtime_id"`
-		WorkflowID string         `json:"workflow_id"`
-		Params     map[string]any `json:"params"`
+		RuntimeID   string         `json:"runtime_id"`
+		SpecID      string         `json:"spec_id"`
+		WorkflowID  string         `json:"workflow_id"`
+		AutoDestroy *bool          `json:"auto_destroy"`
+		Params      map[string]any `json:"params"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	job, err := s.sched.EnqueueJob(req.RuntimeID, req.WorkflowID, req.Params)
+	autoDestroy := true
+	if req.AutoDestroy != nil {
+		autoDestroy = *req.AutoDestroy
+	}
+	job, err := s.sched.EnqueueJob(req.RuntimeID, req.SpecID, req.WorkflowID, autoDestroy, req.Params)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

@@ -6,6 +6,7 @@ import {
   Flame,
   Power,
   ShieldAlert,
+  Sparkles,
   Square,
   Terminal,
   Trash2,
@@ -28,9 +29,19 @@ interface Props {
   logs: BootLogEntry[];
   onRefresh: () => void;
   onAppendLog: (entry: BootLogEntry) => void;
+  onJumpToStudio: () => void;
 }
 
-export function ComputeView({ lang, account, specs, runtimes, logs, onRefresh, onAppendLog }: Props) {
+export function ComputeView({
+  lang,
+  account,
+  specs,
+  runtimes,
+  logs,
+  onRefresh,
+  onAppendLog,
+  onJumpToStudio,
+}: Props) {
   const [bootingSpec, setBootingSpec] = useState<string | null>(null);
   const [destroyingId, setDestroyingId] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -42,7 +53,7 @@ export function ComputeView({ lang, account, specs, runtimes, logs, onRefresh, o
   const [prepHfToken, setPrepHfToken] = useState('');
   const [prepBusy, setPrepBusy] = useState(false);
 
-  async function handleBoot(spec: RuntimeSpec) {
+  async function handleManualBoot(spec: RuntimeSpec) {
     setActionMsg(null);
     setBootingSpec(spec.id);
     try {
@@ -139,7 +150,7 @@ export function ComputeView({ lang, account, specs, runtimes, logs, onRefresh, o
         <div className={actionMsg.kind === 'ok' ? 'banner-ok' : 'banner-error'}>{actionMsg.text}</div>
       )}
 
-      {/* Running Instances */}
+      {/* Running Instances Monitor & Controls */}
       <section className="panel">
         <div className="panel-header">
           <h2 className="panel-title">
@@ -149,17 +160,21 @@ export function ComputeView({ lang, account, specs, runtimes, logs, onRefresh, o
         </div>
 
         {runtimes.length === 0 ? (
-          <div className="empty-state">
-            <div style={{ fontWeight: 600, color: 'var(--ink)', marginBottom: 4 }}>
-              {t(lang, 'noRuntimes')}
-            </div>
-            <div style={{ fontSize: 12.5 }}>{t(lang, 'noRuntimesHint')}</div>
+          <div className="empty-state" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+            <div style={{ fontWeight: 600, color: 'var(--ink)' }}>{t(lang, 'noRuntimes')}</div>
+            <div style={{ fontSize: 12.5, maxWidth: 460 }}>{t(lang, 'noRuntimesHint')}</div>
+            <button type="button" className="btn btn-primary btn-sm" onClick={onJumpToStudio}>
+              <Sparkles size={14} />
+              {t(lang, 'goToStudioBtn')}
+            </button>
           </div>
         ) : (
           <div className="runtime-list">
             {runtimes.map((rt) => {
-              const vramPct = rt.vram_total_mb > 0 ? Math.min(100, Math.round((rt.vram_used_mb / rt.vram_total_mb) * 100)) : 0;
-              const ramPct = rt.ram_total_mb > 0 ? Math.min(100, Math.round((rt.ram_used_mb / rt.ram_total_mb) * 100)) : 0;
+              const vramPct =
+                rt.vram_total_mb > 0 ? Math.min(100, Math.round((rt.vram_used_mb / rt.vram_total_mb) * 100)) : 0;
+              const ramPct =
+                rt.ram_total_mb > 0 ? Math.min(100, Math.round((rt.ram_used_mb / rt.ram_total_mb) * 100)) : 0;
               return (
                 <article className="runtime-card" key={rt.id}>
                   <div className="runtime-head">
@@ -255,12 +270,12 @@ export function ComputeView({ lang, account, specs, runtimes, logs, onRefresh, o
         )}
       </section>
 
-      {/* Tier-Gated Hardware Boot Selector */}
-      <section className="panel">
-        <div className="panel-header">
+      {/* Account Tier Hardware Overview (Read-only by default; manual pre-warm tucked in Advanced) */}
+      <section className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div className="panel-header" style={{ marginBottom: 0 }}>
           <h2 className="panel-title">
             <Cpu size={16} />
-            {t(lang, 'bootSpecs')}
+            {t(lang, 'accountSpecsTitle')}
           </h2>
         </div>
 
@@ -278,22 +293,35 @@ export function ComputeView({ lang, account, specs, runtimes, logs, onRefresh, o
                 <span>~{sp.est_cu_per_hour} CU/h</span>
               </div>
               <p className="spec-desc">{sp.description}</p>
-              <button
-                id={`boot-spec-${sp.id}`}
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={!sp.eligible || bootingSpec !== null}
-                onClick={() => handleBoot(sp)}
-              >
-                <Power size={14} />
-                {bootingSpec === sp.id ? t(lang, 'booting') : t(lang, 'bootBtn')}
-              </button>
             </div>
           ))}
         </div>
+
+        <details style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+          <summary style={{ cursor: 'pointer', fontSize: 12.5, color: 'var(--ink-muted)', fontWeight: 500 }}>
+            {t(lang, 'manualWarmupSummary')}
+          </summary>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+            {specs
+              .filter((sp) => sp.eligible && sp.accelerator !== 'CPU')
+              .map((sp) => (
+                <button
+                  key={sp.id}
+                  id={`boot-spec-${sp.id}`}
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={bootingSpec !== null}
+                  onClick={() => handleManualBoot(sp)}
+                >
+                  <Power size={13} />
+                  {bootingSpec === sp.id ? t(lang, 'booting') : `${t(lang, 'bootBtn')} ${sp.accelerator}`}
+                </button>
+              ))}
+          </div>
+        </details>
       </section>
 
-      {/* CPU Prep Model Downloader (Save GPU CU) */}
+      {/* CPU Prep Model Downloader (Task-Driven: auto-boots CPU -> downloads to Drive -> auto-destroys) */}
       <section className="panel">
         <div className="panel-header">
           <div>

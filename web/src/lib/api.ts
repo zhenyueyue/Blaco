@@ -99,6 +99,8 @@ export interface Job {
   workflow_id: string;
   workflow_name: string;
   runtime_id: string;
+  spec_id: string;
+  auto_destroy: boolean;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'canceled';
   progress: number;
   current_node: string;
@@ -228,10 +230,16 @@ export const api = {
     request<{ ok: boolean }>(`/api/v1/workflows/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listJobs: () => request<{ jobs: Job[] }>('/api/v1/jobs'),
-  createJob: (runtime_id: string, workflow_id: string, params: Record<string, unknown>) =>
+  createJob: (payload: {
+    runtime_id?: string;
+    spec_id?: string;
+    workflow_id: string;
+    auto_destroy: boolean;
+    params: Record<string, unknown>;
+  }) =>
     request<Job>('/api/v1/jobs', {
       method: 'POST',
-      body: JSON.stringify({ runtime_id, workflow_id, params }),
+      body: JSON.stringify(payload),
     }),
   cancelJob: (id: string) =>
     request<{ ok: boolean }>(`/api/v1/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),

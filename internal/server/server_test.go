@@ -61,28 +61,12 @@ func TestFullLifecycleInMockMode(t *testing.T) {
 		return resp
 	}
 
-	// 2. Boot a T4 runtime
-	bootResp := authedReq(http.MethodPost, "/api/v1/runtimes", `{"spec_id":"gpu-t4"}`)
-	defer bootResp.Body.Close()
-	if bootResp.StatusCode != http.StatusCreated {
-		t.Fatalf("expected 201 on boot, got %d", bootResp.StatusCode)
-	}
-	var rt struct {
-		ID         string `json:"id"`
-		ComfyReady bool   `json:"comfy_ready"`
-	}
-	if err := json.NewDecoder(bootResp.Body).Decode(&rt); err != nil {
-		t.Fatalf("decode runtime: %v", err)
-	}
-	if rt.ID == "" || !rt.ComfyReady {
-		t.Fatalf("runtime not ready: %+v", rt)
-	}
-
-	// 3. Submit a ComfyUI job
+	// 2. Submit a ComfyUI job with ZERO running runtimes -> scheduler auto-boots T4, renders PNG, and auto-destroys!
 	jobPayload, _ := json.Marshal(map[string]any{
-		"runtime_id":  rt.ID,
-		"workflow_id": "sdxl-t2i",
-		"params":      map[string]any{"6.text": "minimalist glass pavilion"},
+		"spec_id":      "gpu-t4",
+		"workflow_id":  "sdxl-t2i",
+		"auto_destroy": true,
+		"params":       map[string]any{"6.text": "minimalist glass pavilion"},
 	})
 	jobResp := authedReq(http.MethodPost, "/api/v1/jobs", string(jobPayload))
 	defer jobResp.Body.Close()
@@ -90,8 +74,8 @@ func TestFullLifecycleInMockMode(t *testing.T) {
 		t.Fatalf("expected 202 on job submit, got %d", jobResp.StatusCode)
 	}
 
-	// 4. Wait for job completion and Drive output
-	deadline := time.Now().Add(8 * time.Second)
+	// 3. Wait for auto-boot + job completion + Drive output
+	deadline := time.Now().Add(12 * time.Second)
 	completed := false
 	for time.Now().Before(deadline) {
 		listResp := authedReq(http.MethodGet, "/api/v1/jobs", "")
@@ -107,15 +91,24 @@ func TestFullLifecycleInMockMode(t *testing.T) {
 		time.Sleep(250 * time.Millisecond)
 	}
 	if !completed {
-		t.Fatal("job did not complete in time")
+		t.Fatal("task-driven auto-boot job did not complete in time")
 	}
 
-	// 5. Destroy runtime
-	delResp := authedReq(http.MethodDelete, "/api/v1/runtimes/"+rt.ID, "")
-	delResp.Body.Close()
-	if delResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 on destroy, got %d", delResp.StatusCode)
+	// 4. Verify runtime was automatically destroyed after queue drained (0 CU burn)
+	rtDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(rtDeadline) {
+		rtResp := authedReq(http.MethodGet, "/api/v1/runtimes", "")
+		var rtList struct {
+			Runtimes []any `json:"runtimes"`
+		}
+		_ = json.NewDecoder(rtResp.Body).Decode(&rtList)
+		rtResp.Body.Close()
+		if len(rtList.Runtimes) == 0 {
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
 	}
+	t.Fatal("expected runtime to be auto-destroyed after job completed")
 }
 
 func TestSPAStaticAssetsAndMIME(t *testing.T) {

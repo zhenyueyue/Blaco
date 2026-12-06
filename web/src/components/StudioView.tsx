@@ -1,10 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Play, Plus, Shuffle, Sparkles, Upload, X } from 'lucide-react';
-import { api, type DriveFile, type FieldSpec, type Job, type Runtime, type Workflow } from '../lib/api';
+import { Play, Plus, Shuffle, Sparkles, Upload, X, Zap } from 'lucide-react';
+import {
+  api,
+  type DriveFile,
+  type FieldSpec,
+  type Job,
+  type Runtime,
+  type RuntimeSpec,
+  type Workflow,
+} from '../lib/api';
 import { t, type Lang } from '../lib/i18n';
 
 interface Props {
   lang: Lang;
+  specs: RuntimeSpec[];
   runtimes: Runtime[];
   workflows: Workflow[];
   jobs: Job[];
@@ -18,6 +27,7 @@ interface Props {
 
 export function StudioView({
   lang,
+  specs,
   runtimes,
   workflows,
   jobs,
@@ -29,7 +39,8 @@ export function StudioView({
   onPreviewImage,
 }: Props) {
   const [selectedWfId, setSelectedWfId] = useState<string>('');
-  const [selectedRuntimeId, setSelectedRuntimeId] = useState<string>('');
+  const [selectedSpecId, setSelectedSpecId] = useState<string>('');
+  const [autoDestroy, setAutoDestroy] = useState<boolean>(true);
   const [formValues, setFormValues] = useState<Record<string, unknown>>({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -42,9 +53,20 @@ export function StudioView({
   const [wfJson, setWfJson] = useState('');
   const [importErr, setImportErr] = useState('');
 
-  const readyRuntimes = useMemo(
-    () => runtimes.filter((r) => r.comfy_ready && (r.state === 'ready' || r.state === 'busy')),
-    [runtimes],
+  const eligibleGpuSpecs = useMemo(
+    () => specs.filter((s) => s.eligible && s.accelerator !== 'CPU'),
+    [specs],
+  );
+
+  const readyRuntime = useMemo(
+    () =>
+      runtimes.find(
+        (r) =>
+          r.comfy_ready &&
+          (r.state === 'ready' || r.state === 'busy') &&
+          (selectedSpecId === '' || r.spec_id === selectedSpecId),
+      ) || runtimes.find((r) => r.comfy_ready && (r.state === 'ready' || r.state === 'busy')),
+    [runtimes, selectedSpecId],
   );
 
   const activeWorkflow = useMemo(
@@ -58,11 +80,22 @@ export function StudioView({
     }
   }, [workflows, selectedWfId]);
 
+  // Auto-pick the workflow's recommended GPU spec if eligible for the user's tier.
   useEffect(() => {
-    if (readyRuntimes.length > 0 && !readyRuntimes.some((r) => r.id === selectedRuntimeId)) {
-      setSelectedRuntimeId(readyRuntimes[0].id);
+    if (eligibleGpuSpecs.length === 0) return;
+    if (activeWorkflow?.recommended_gpu) {
+      const rec = eligibleGpuSpecs.find(
+        (s) => s.accelerator.toUpperCase() === activeWorkflow.recommended_gpu.toUpperCase(),
+      );
+      if (rec) {
+        setSelectedSpecId(rec.id);
+        return;
+      }
     }
-  }, [readyRuntimes, selectedRuntimeId]);
+    if (!eligibleGpuSpecs.some((s) => s.id === selectedSpecId)) {
+      setSelectedSpecId(eligibleGpuSpecs[0].id);
+    }
+  }, [activeWorkflow?.id, eligibleGpuSpecs]);
 
   useEffect(() => {
     if (!activeWorkflow) return;
@@ -93,7 +126,13 @@ export function StudioView({
     setError('');
     setSubmitting(true);
     try {
-      await api.createJob(selectedRuntimeId, activeWorkflow.id, formValues);
+      await api.createJob({
+        runtime_id: readyRuntime?.id || '',
+        spec_id: selectedSpecId,
+        workflow_id: activeWorkflow.id,
+        auto_destroy: autoDestroy,
+        params: formValues,
+      });
       onRefreshJobs();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Submit failed');
@@ -270,7 +309,7 @@ export function StudioView({
       {error && <div className="banner-error">{error}</div>}
 
       <div className="studio-layout">
-        {/* Left: Workflow Form */}
+        {/* Left: Workflow Form with Task-Driven Auto-Boot GPU Selector */}
         <form className="panel" onSubmit={handleRun} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div className="form-grid">
             <div className="field">
@@ -289,25 +328,52 @@ export function StudioView({
               </select>
             </div>
             <div className="field">
-              <label htmlFor="rt-select">{t(lang, 'targetRuntime')}</label>
+              <label htmlFor="spec-select">{t(lang, 'selectGpuSpec')}</label>
               <select
-                id="rt-select"
+                id="spec-select"
                 className="select"
-                value={selectedRuntimeId}
-                onChange={(e) => setSelectedRuntimeId(e.target.value)}
-                disabled={readyRuntimes.length === 0}
+                value={selectedSpecId}
+                onChange={(e) => setSelectedSpecId(e.target.value)}
               >
-                {readyRuntimes.length === 0 ? (
-                  <option value="">{t(lang, 'noReadyRuntime')}</option>
-                ) : (
-                  readyRuntimes.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} · {r.accelerator}
-                    </option>
-                  ))
-                )}
+                {eligibleGpuSpecs.map((sp) => (
+                  <option key={sp.id} value={sp.id}>
+                    {sp.label} (~{sp.est_cu_per_hour} CU/h)
+                  </option>
+                ))}
               </select>
             </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              padding: '9px 12px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--surface-subtle)',
+              fontSize: 12.5,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--ink-secondary)' }}>
+              <Zap size={14} color={readyRuntime ? 'var(--ok)' : 'var(--accent)'} />
+              <span>
+                {readyRuntime
+                  ? `${t(lang, 'reusingRuntime')}: ${readyRuntime.name}`
+                  : t(lang, 'autoBootHint')}
+              </span>
+            </div>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontWeight: 600 }}>
+              <input
+                id="auto-destroy-toggle"
+                type="checkbox"
+                checked={autoDestroy}
+                onChange={(e) => setAutoDestroy(e.target.checked)}
+              />
+              <span>{t(lang, 'autoDestroyToggle')}</span>
+            </label>
           </div>
 
           <div className="form-grid">{activeWorkflow?.fields?.map(renderField)}</div>
@@ -316,10 +382,14 @@ export function StudioView({
             id="submit-generation"
             type="submit"
             className="btn btn-primary"
-            disabled={submitting || readyRuntimes.length === 0 || !activeWorkflow}
+            disabled={submitting || !activeWorkflow || eligibleGpuSpecs.length === 0}
           >
             <Play size={15} />
-            {submitting ? t(lang, 'submitting') : t(lang, 'runPromptBtn')}
+            {submitting
+              ? t(lang, 'submitting')
+              : readyRuntime
+                ? t(lang, 'runPromptBtn')
+                : t(lang, 'runPromptAutoBootBtn')}
           </button>
         </form>
 
@@ -362,9 +432,7 @@ export function StudioView({
                   </div>
                 )}
 
-                {job.error_msg && (
-                  <div style={{ fontSize: 12, color: 'var(--danger)' }}>{job.error_msg}</div>
-                )}
+                {job.error_msg && <div style={{ fontSize: 12, color: 'var(--danger)' }}>{job.error_msg}</div>}
 
                 {job.outputs && job.outputs.length > 0 && (
                   <div className="job-outputs">

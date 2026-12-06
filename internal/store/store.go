@@ -52,6 +52,8 @@ type Job struct {
 	WorkflowID   string         `json:"workflow_id"`
 	WorkflowName string         `json:"workflow_name"`
 	RuntimeID    string         `json:"runtime_id"`
+	SpecID       string         `json:"spec_id"`
+	AutoDestroy  bool           `json:"auto_destroy"`
 	Status       string         `json:"status"` // queued, running, completed, failed, canceled
 	Progress     int            `json:"progress"`
 	CurrentNode  string         `json:"current_node"`
@@ -136,6 +138,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 	workflow_id TEXT NOT NULL,
 	workflow_name TEXT NOT NULL,
 	runtime_id TEXT NOT NULL DEFAULT '',
+	spec_id TEXT NOT NULL DEFAULT '',
+	auto_destroy INTEGER NOT NULL DEFAULT 1,
 	status TEXT NOT NULL,
 	progress INTEGER NOT NULL DEFAULT 0,
 	current_node TEXT NOT NULL DEFAULT '',
@@ -147,8 +151,13 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at DESC);
 `
-	_, err := s.db.Exec(schema)
-	return err
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
+	// Backfill columns cleanly for existing v0.1 databases.
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN spec_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE jobs ADD COLUMN auto_destroy INTEGER NOT NULL DEFAULT 1`)
+	return nil
 }
 
 func (s *Store) seedDefaults() error {
@@ -379,12 +388,18 @@ func (s *Store) UpsertJob(j Job) error {
 	if len(outputsBytes) == 0 || string(outputsBytes) == "null" {
 		outputsBytes = []byte("[]")
 	}
+	autoDestroyInt := 0
+	if j.AutoDestroy {
+		autoDestroyInt = 1
+	}
 
 	_, err := s.db.Exec(
-		`INSERT INTO jobs (id, workflow_id, workflow_name, runtime_id, status, progress, current_node, params_json, outputs_json, error_msg, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO jobs (id, workflow_id, workflow_name, runtime_id, spec_id, auto_destroy, status, progress, current_node, params_json, outputs_json, error_msg, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 			runtime_id = excluded.runtime_id,
+			spec_id = excluded.spec_id,
+			auto_destroy = excluded.auto_destroy,
 			status = excluded.status,
 			progress = excluded.progress,
 			current_node = excluded.current_node,
@@ -392,7 +407,7 @@ func (s *Store) UpsertJob(j Job) error {
 			outputs_json = excluded.outputs_json,
 			error_msg = excluded.error_msg,
 			updated_at = excluded.updated_at`,
-		j.ID, j.WorkflowID, j.WorkflowName, j.RuntimeID, j.Status, j.Progress, j.CurrentNode,
+		j.ID, j.WorkflowID, j.WorkflowName, j.RuntimeID, j.SpecID, autoDestroyInt, j.Status, j.Progress, j.CurrentNode,
 		string(paramsBytes), string(outputsBytes), j.ErrorMsg, j.CreatedAt, j.UpdatedAt,
 	)
 	return err
@@ -403,7 +418,7 @@ func (s *Store) ListJobs(limit int) ([]Job, error) {
 		limit = 50
 	}
 	rows, err := s.db.Query(
-		`SELECT id, workflow_id, workflow_name, runtime_id, status, progress, current_node, params_json, outputs_json, error_msg, created_at, updated_at
+		`SELECT id, workflow_id, workflow_name, runtime_id, spec_id, auto_destroy, status, progress, current_node, params_json, outputs_json, error_msg, created_at, updated_at
 		 FROM jobs ORDER BY created_at DESC LIMIT ?`, limit,
 	)
 	if err != nil {
@@ -414,10 +429,12 @@ func (s *Store) ListJobs(limit int) ([]Job, error) {
 	var list []Job
 	for rows.Next() {
 		var j Job
+		var autoDestroyInt int
 		var paramsStr, outputsStr string
-		if err := rows.Scan(&j.ID, &j.WorkflowID, &j.WorkflowName, &j.RuntimeID, &j.Status, &j.Progress, &j.CurrentNode, &paramsStr, &outputsStr, &j.ErrorMsg, &j.CreatedAt, &j.UpdatedAt); err != nil {
+		if err := rows.Scan(&j.ID, &j.WorkflowID, &j.WorkflowName, &j.RuntimeID, &j.SpecID, &autoDestroyInt, &j.Status, &j.Progress, &j.CurrentNode, &paramsStr, &outputsStr, &j.ErrorMsg, &j.CreatedAt, &j.UpdatedAt); err != nil {
 			return nil, err
 		}
+		j.AutoDestroy = autoDestroyInt == 1
 		_ = json.Unmarshal([]byte(paramsStr), &j.Params)
 		_ = json.Unmarshal([]byte(outputsStr), &j.Outputs)
 		if j.Params == nil {
@@ -433,14 +450,16 @@ func (s *Store) ListJobs(limit int) ([]Job, error) {
 
 func (s *Store) GetJob(id string) (*Job, error) {
 	var j Job
+	var autoDestroyInt int
 	var paramsStr, outputsStr string
 	err := s.db.QueryRow(
-		`SELECT id, workflow_id, workflow_name, runtime_id, status, progress, current_node, params_json, outputs_json, error_msg, created_at, updated_at
+		`SELECT id, workflow_id, workflow_name, runtime_id, spec_id, auto_destroy, status, progress, current_node, params_json, outputs_json, error_msg, created_at, updated_at
 		 FROM jobs WHERE id = ?`, id,
-	).Scan(&j.ID, &j.WorkflowID, &j.WorkflowName, &j.RuntimeID, &j.Status, &j.Progress, &j.CurrentNode, &paramsStr, &outputsStr, &j.ErrorMsg, &j.CreatedAt, &j.UpdatedAt)
+	).Scan(&j.ID, &j.WorkflowID, &j.WorkflowName, &j.RuntimeID, &j.SpecID, &autoDestroyInt, &j.Status, &j.Progress, &j.CurrentNode, &paramsStr, &outputsStr, &j.ErrorMsg, &j.CreatedAt, &j.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
+	j.AutoDestroy = autoDestroyInt == 1
 	_ = json.Unmarshal([]byte(paramsStr), &j.Params)
 	_ = json.Unmarshal([]byte(outputsStr), &j.Outputs)
 	return &j, nil
