@@ -62,8 +62,14 @@ curl -fsSL https://raw.githubusercontent.com/zhenyueyue/Blaco/main/scripts/insta
 需要 Go 1.24+ 与 Node.js 20+：
 
 ```bash
+# macOS / Linux
 make build
 ./bin/blaco -open
+```
+
+```powershell
+# Windows PowerShell 一键编译并启动
+.\scripts\start.ps1
 ```
 
 ---

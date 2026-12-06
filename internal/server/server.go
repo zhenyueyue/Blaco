@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
-	"path/filepath"
+	"path"
 	"runtime"
 	"strconv"
 	"strings"
@@ -23,6 +24,17 @@ import (
 	"github.com/zhenyueyue/Blaco/internal/scheduler"
 	"github.com/zhenyueyue/Blaco/internal/store"
 )
+
+func init() {
+	// Ensure strict web MIME types on Windows machines whose registry overrides .js/.css.
+	_ = mime.AddExtensionType(".js", "application/javascript; charset=utf-8")
+	_ = mime.AddExtensionType(".mjs", "application/javascript; charset=utf-8")
+	_ = mime.AddExtensionType(".css", "text/css; charset=utf-8")
+	_ = mime.AddExtensionType(".svg", "image/svg+xml")
+	_ = mime.AddExtensionType(".json", "application/json; charset=utf-8")
+	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json; charset=utf-8")
+	_ = mime.AddExtensionType(".wasm", "application/wasm")
+}
 
 // Server wires Blaco's HTTP API, SSE stream, and embedded SPA frontend.
 type Server struct {
@@ -467,7 +479,7 @@ func (s *Server) handleCPUPrep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Filename == "" {
-		req.Filename = filepath.Base(strings.Split(req.URL, "?")[0])
+		req.Filename = path.Base(strings.Split(req.URL, "?")[0])
 	}
 	var logs []provider.BootLogEntry
 	file, err := s.activeProvider().RunCPUPrep(r.Context(), req, func(entry provider.BootLogEntry) {
@@ -659,18 +671,19 @@ func (s *Server) spaHandler() http.Handler {
 			writeError(w, http.StatusNotFound, "endpoint not found")
 			return
 		}
-		clean := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
+		// io/fs (embed.FS) always requires forward-slash paths across all OSes including Windows.
+		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		if clean == "" || clean == "." {
 			clean = "index.html"
 		}
-		if _, err := fs.Stat(s.webFS, clean); err == nil {
+		if info, err := fs.Stat(s.webFS, clean); err == nil && !info.IsDir() {
 			fileServer.ServeHTTP(w, r)
 			return
 		}
-		// Fallback to index.html for SPA routes.
+		// Fallback to index.html for client-side SPA routes.
 		idx, err := fs.ReadFile(s.webFS, "index.html")
 		if err != nil {
-			http.Error(w, "Frontend bundle not built yet. Run `make build`.", http.StatusServiceUnavailable)
+			http.Error(w, "Frontend bundle not built yet. Run `make build` or `.\\scripts\\start.ps1`.", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

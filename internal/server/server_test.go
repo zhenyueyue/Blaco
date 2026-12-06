@@ -117,3 +117,52 @@ func TestFullLifecycleInMockMode(t *testing.T) {
 		t.Fatalf("expected 200 on destroy, got %d", delResp.StatusCode)
 	}
 }
+
+func TestSPAStaticAssetsAndMIME(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := config.Load(":0", dir, false)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	memFS := fstest.MapFS{
+		"index.html":        {Data: []byte("<!doctype html><html><body>Blaco</body></html>")},
+		"manifest.json":     {Data: []byte(`{"name":"Blaco"}`)},
+		"assets/app.js":     {Data: []byte("console.log('blaco');")},
+		"assets/styles.css": {Data: []byte("body { margin: 0; }")},
+	}
+	srv := New(cfg, st, memFS)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	cases := []struct {
+		path     string
+		wantMIME string
+	}{
+		{"/assets/app.js", "javascript"},
+		{"/assets/styles.css", "text/css"},
+		{"/manifest.json", "application/json"},
+		{"/some-spa-route", "text/html"},
+	}
+
+	for _, tc := range cases {
+		resp, err := http.Get(ts.URL + tc.path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		ct := resp.Header.Get("Content-Type")
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s: status %d", tc.path, resp.StatusCode)
+		}
+		if !bytes.Contains([]byte(ct), []byte(tc.wantMIME)) {
+			t.Fatalf("GET %s: Content-Type %q does not contain %q", tc.path, ct, tc.wantMIME)
+		}
+	}
+}
+
