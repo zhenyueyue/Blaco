@@ -79,7 +79,7 @@ def try_rclone_mount(access_token: str) -> bool:
     token_obj = json.dumps({"access_token": access_token, "token_type": "Bearer"})
     rclone_conf = Path("/tmp/blaco_rclone.conf")
     rclone_conf.write_text(
-        f"[gdrive]\ntype = drive\nscope = drive\ntoken = {token_obj}\n",
+        f"[gdrive]\ntype = drive\nscope = drive.file\ntoken = {token_obj}\n",
         encoding="utf-8",
     )
     os.chmod(rclone_conf, 0o600)

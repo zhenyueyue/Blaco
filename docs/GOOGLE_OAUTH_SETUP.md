@@ -14,8 +14,8 @@ Blaco 使用你自己的 Google Cloud OAuth2 客户端直接连接 Google Colab 
 1. 进入 **APIs & Services → OAuth consent screen**（或 Google Auth Platform）。
 2. 选择 **External**，填写应用名称（如 `Blaco`）与联系邮箱。
 3. 在 **Scopes** 中添加以下权限（或在授权时由 Blaco 自动请求）：
-   - `https://www.googleapis.com/auth/colaboratory`
-   - `https://www.googleapis.com/auth/drive`
+   - `https://www.googleapis.com/auth/colaboratory`（管理 Colab 运行时）
+   - `https://www.googleapis.com/auth/drive.file`（仅访问 Blaco 创建的目录和作品，不会读取你网盘中的其他私人文件）
    - `https://www.googleapis.com/auth/userinfo.email`
    - `https://www.googleapis.com/auth/userinfo.profile`
 4. 在 **Test users** 中添加你要登录的 Google 账号邮箱。
@@ -24,14 +24,13 @@ Blaco 使用你自己的 Google Cloud OAuth2 客户端直接连接 Google Colab 
 
 1. 进入 **APIs & Services → Credentials → Create Credentials → OAuth client ID**。
 2. 应用类型选择 **Web application**。
-3. 在 **Authorized redirect URIs** 中添加你的 Blaco 回调地址：
-   - 本地电脑使用：`http://127.0.0.1:8788/api/v1/oauth/callback`
-   - VPS / NAS 公网域名使用：`https://你的域名/api/v1/oauth/callback`（并在环境变量中设置 `BLACO_PUBLIC_URL=https://你的域名`）
-4. 创建完成后，下载 JSON 文件。
+3. 在 **Authorized redirect URIs** 中填入 Blaco 设置页显示的回调地址（可直接点一键复制）：
+   - 本地电脑默认：`http://127.0.0.1:8788/api/v1/oauth/callback`
+   - VPS / NAS 公网域名：`https://你的域名/api/v1/oauth/callback`（并在环境变量中设置 `BLACO_PUBLIC_URL=https://你的域名`）
+4. 创建完成后，下载 `.json` 文件。
 
-## 4. 在 Blaco 网页端完成授权
+## 4. 在 Blaco 网页端一键导入并授权
 
 1. 打开 Blaco → 进入 **设置（Settings）**。
-2. 填写 **GCP Quota Project ID**，并将下载的 OAuth Client JSON 内容粘贴到文本框中，点击 **保存 OAuth 配置**。
-3. 点击 **连接 Google 账号**，按浏览器提示完成授权后自动跳回 Blaco。
-4. 在「运行模式」中切换为 **真实 Google Colab + Drive 模式**，Blaco 将自动同步你当前账号的 Colab 档位（Free / Pro / Pro+ / AI Ultra）与可用 GPU 规格。
+2. 直接拖拽或选择上传刚才下载的 `client_secret_*.json` 文件（Blaco 会自动识别其中的 `project_id` 作为 Quota Project，并通过本地 `AES-256-GCM` 加密保存）。
+3. 点击 **连接 Google 账号**，完成授权后自动跳回 Blaco，即可自动识别你的 Colab 档位（Free / Pro / Pro+ / AI Ultra）与可用 GPU 规格。

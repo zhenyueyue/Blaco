@@ -127,6 +127,7 @@ export interface Settings {
   idle_timeout_minutes: number;
   drive_root_folder: string;
   google_quota_project: string;
+  oauth_callback_url: string;
   has_oauth_client: boolean;
   mock_tier: 'free' | 'pro' | 'pro_plus' | 'ai_ultra';
   tunnel_mode: 'jupyter_proxy' | 'cloudflared';
@@ -180,7 +181,7 @@ export const api = {
   deleteAccount: (id: string) =>
     request<{ ok: boolean }>(`/api/v1/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   saveOAuthConfig: (client_json: string, quota_project: string) =>
-    request<{ ok: boolean }>('/api/v1/oauth/config', {
+    request<{ ok: boolean; quota_project: string }>('/api/v1/oauth/config', {
       method: 'POST',
       body: JSON.stringify({ client_json, quota_project }),
     }),

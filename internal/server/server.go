@@ -296,11 +296,12 @@ func (s *Server) handleSaveOAuthConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if err := s.auth.SaveGoogleOAuthClient([]byte(req.ClientJSON), req.QuotaProject); err != nil {
+	qp, err := s.auth.SaveGoogleOAuthClient([]byte(req.ClientJSON), req.QuotaProject)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "quota_project": qp})
 }
 
 func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
@@ -320,7 +321,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/?tab=settings&oauth=connected", http.StatusFound)
 }
 
-func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
 	idleMin, _ := strconv.Atoi(s.store.GetSettingOr("idle_timeout_minutes", "15"))
@@ -329,6 +330,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
 		"idle_timeout_minutes": idleMin,
 		"drive_root_folder":    s.store.GetSettingOr("drive_root_folder", s.cfg.DriveRootName),
 		"google_quota_project": s.store.GetSettingOr("google_quota_project", ""),
+		"oauth_callback_url":   s.auth.CallbackURL(r),
 		"has_oauth_client":     s.auth.HasGoogleOAuthClient(),
 		"mock_tier":            s.store.GetSettingOr("mock_tier", "pro"),
 		"tunnel_mode":          s.store.GetSettingOr("tunnel_mode", "jupyter_proxy"),

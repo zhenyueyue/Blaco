@@ -28,10 +28,10 @@ const (
 	sessionTTL        = 7 * 24 * time.Hour
 )
 
-// RequiredGoogleScopes cover Colab runtime management, Google Drive storage, and account identity.
+// RequiredGoogleScopes cover Colab runtime management, least-privilege Drive app folder access, and account identity.
 var RequiredGoogleScopes = []string{
 	"https://www.googleapis.com/auth/colaboratory",
-	"https://www.googleapis.com/auth/drive",
+	"https://www.googleapis.com/auth/drive.file",
 	"https://www.googleapis.com/auth/userinfo.email",
 	"https://www.googleapis.com/auth/userinfo.profile",
 }
@@ -152,23 +152,90 @@ func (m *Manager) sign(payload string) string {
 }
 
 // SaveGoogleOAuthClient validates and encrypts a Google Cloud OAuth2 Web Client JSON.
-func (m *Manager) SaveGoogleOAuthClient(clientJSON []byte, quotaProject string) error {
-	if _, err := google.ConfigFromJSON(clientJSON, RequiredGoogleScopes...); err != nil {
-		return fmt.Errorf("invalid Google OAuth client JSON: %w", err)
+// If quotaProject is omitted, project_id is automatically extracted from the JSON file.
+func (m *Manager) SaveGoogleOAuthClient(clientJSON []byte, quotaProject string) (string, error) {
+	if _, err := parseGoogleOAuthConfig(clientJSON, RequiredGoogleScopes...); err != nil {
+		return "", fmt.Errorf("invalid Google OAuth client JSON: %w", err)
+	}
+	qp := strings.TrimSpace(quotaProject)
+	if qp == "" {
+		qp = extractProjectID(clientJSON)
 	}
 	enc, err := m.cfg.Encrypt(clientJSON)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := m.store.SetSetting("google_oauth_client_enc", enc); err != nil {
-		return err
+		return "", err
 	}
-	if strings.TrimSpace(quotaProject) != "" {
-		if err := m.store.SetSetting("google_quota_project", strings.TrimSpace(quotaProject)); err != nil {
-			return err
+	if qp != "" {
+		if err := m.store.SetSetting("google_quota_project", qp); err != nil {
+			return "", err
 		}
 	}
-	return nil
+	return qp, nil
+}
+
+func parseGoogleOAuthConfig(raw []byte, scopes ...string) (*oauth2.Config, error) {
+	if oc, err := google.ConfigFromJSON(raw, scopes...); err == nil {
+		return oc, nil
+	}
+	// Fallback when user downloads a Web client JSON before adding redirect_uris;
+	// Blaco populates RedirectURL dynamically per request host / BLACO_PUBLIC_URL.
+	var parsed struct {
+		Web *struct {
+			ClientID     string   `json:"client_id"`
+			ClientSecret string   `json:"client_secret"`
+			RedirectURIs []string `json:"redirect_uris"`
+		} `json:"web"`
+		Installed *struct {
+			ClientID     string   `json:"client_id"`
+			ClientSecret string   `json:"client_secret"`
+			RedirectURIs []string `json:"redirect_uris"`
+		} `json:"installed"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	cred := parsed.Web
+	if cred == nil {
+		cred = parsed.Installed
+	}
+	if cred == nil || strings.TrimSpace(cred.ClientID) == "" {
+		return nil, errors.New("missing web/installed client_id in OAuth JSON")
+	}
+	redir := ""
+	if len(cred.RedirectURIs) > 0 {
+		redir = cred.RedirectURIs[0]
+	}
+	return &oauth2.Config{
+		ClientID:     strings.TrimSpace(cred.ClientID),
+		ClientSecret: strings.TrimSpace(cred.ClientSecret),
+		RedirectURL:  redir,
+		Scopes:       scopes,
+		Endpoint:     google.Endpoint,
+	}, nil
+}
+
+func extractProjectID(raw []byte) string {
+	var parsed struct {
+		Web *struct {
+			ProjectID string `json:"project_id"`
+		} `json:"web"`
+		Installed *struct {
+			ProjectID string `json:"project_id"`
+		} `json:"installed"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return ""
+	}
+	if parsed.Web != nil && parsed.Web.ProjectID != "" {
+		return strings.TrimSpace(parsed.Web.ProjectID)
+	}
+	if parsed.Installed != nil && parsed.Installed.ProjectID != "" {
+		return strings.TrimSpace(parsed.Installed.ProjectID)
+	}
+	return ""
 }
 
 func (m *Manager) HasGoogleOAuthClient() bool {
@@ -185,19 +252,23 @@ func (m *Manager) GoogleOAuthConfig(r *http.Request) (*oauth2.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decrypt OAuth config: %w", err)
 	}
-	oc, err := google.ConfigFromJSON(raw, RequiredGoogleScopes...)
+	oc, err := parseGoogleOAuthConfig(raw, RequiredGoogleScopes...)
 	if err != nil {
 		return nil, err
 	}
 	if r != nil {
-		oc.RedirectURL = m.callbackURL(r)
+		oc.RedirectURL = m.CallbackURL(r)
 	}
 	return oc, nil
 }
 
-func (m *Manager) callbackURL(r *http.Request) string {
+// CallbackURL returns the exact Authorized Redirect URI users should register in Google Cloud Console.
+func (m *Manager) CallbackURL(r *http.Request) string {
 	if m.cfg.PublicURL != "" {
 		return m.cfg.PublicURL + "/api/v1/oauth/callback"
+	}
+	if r == nil {
+		return "http://127.0.0.1:8788/api/v1/oauth/callback"
 	}
 	scheme := "http"
 	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
